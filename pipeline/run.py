@@ -1,6 +1,6 @@
 """Runs the whole pipeline once:  python -m pipeline.run
 
-  extract -> load raw -> enrich -> transform + checks -> metrics
+  extract (sheet tabs, Goodreads export) -> load raw -> enrich -> transform + checks -> metrics
 
 Exits 1 if an error-level check fails or a step raises, so the scheduled
 job shows as failed.
@@ -36,10 +36,17 @@ def main() -> int:
                 "TRACKER_CSV", sheet_id, os.environ.get("TRACKER_GID", "0")))
             tbr = extract.parse_tbr(extract.read_tab(
                 "TBR_CSV", sheet_id, os.environ.get("TBR_GID", "")))
+            # The Goodreads tab is optional: without it, page counts come from
+            # Open Library alone and the Goodreads checks have nothing to flag.
+            goodreads = []
+            if os.environ.get("GOODREADS_CSV") or os.environ.get("GOODREADS_GID"):
+                goodreads = extract.parse_goodreads(extract.read_tab(
+                    "GOODREADS_CSV", sheet_id, os.environ.get("GOODREADS_GID", "")))
             log(tracker_rows=load.titled(tracker), tbr_rows=load.titled(tbr))
-            print(f"extract: {load.titled(tracker)} tracker rows, {load.titled(tbr)} tbr rows")
+            print(f"extract: {load.titled(tracker)} tracker rows, {load.titled(tbr)} tbr rows, "
+                  f"{load.titled(goodreads)} goodreads rows")
 
-            load.load_raw(work, run_id, tracker, tbr)
+            load.load_raw(work, run_id, tracker, tbr, goodreads)
             work.commit()
 
             new_lookups = enrich.enrich(work)

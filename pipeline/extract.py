@@ -12,6 +12,13 @@ TRACKER_COLUMNS = {
     "Genre": "genre", "Rating (1-5)": "rating",
 }
 TBR_COLUMNS = {"Read": "is_read", "Book": "title", "Author": "author", "Genre": "genre"}
+GOODREADS_COLUMNS = {
+    "Book Id": "book_id", "Title": "title", "Author": "author", "My Rating": "my_rating",
+    "Number of Pages": "number_of_pages",
+    "Original Publication Year": "original_publication_year",
+    "Date Read": "date_read", "Date Added": "date_added",
+    "Exclusive Shelf": "exclusive_shelf", "My Review": "my_review", "ISBN13": "isbn13",
+}
 
 
 class SchemaDrift(Exception):
@@ -50,6 +57,10 @@ def _rows(text: str, columns: dict, header_index: int) -> list[dict]:
 
 def parse_tracker(text: str) -> list[dict]:
     return _rows(text, TRACKER_COLUMNS, header_index=0)
+
+
+def parse_goodreads(text: str) -> list[dict]:
+    return _rows(text, GOODREADS_COLUMNS, header_index=0)
 
 
 def parse_tbr(text: str) -> list[dict]:

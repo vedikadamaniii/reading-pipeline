@@ -1,8 +1,9 @@
 # reading-pipeline
 
 A small scheduled data pipeline. Once a day it pulls my reading log from a
-Google Sheet, adds page counts from Open Library, loads everything into
-Postgres (Neon), runs data quality checks, and rebuilds a few metric views.
+Google Sheet, combines it with my Goodreads library export and Open Library,
+loads everything into Postgres (Neon), runs data quality checks, and rebuilds
+a few metric views.
 
 The sheet is hand-entered, so it has the usual problems: trailing spaces,
 genres spelled several ways, dates missing for older books, a Year column
@@ -15,6 +16,7 @@ traced back to the sheet row it came from.
 ```mermaid
 flowchart LR
   sheet[Google Sheet<br/>Tracker + TBR tabs] -->|CSV export| extract
+  gr[Goodreads export<br/>in its own tab] -->|CSV export| extract
   ol[Open Library API] -->|new books only| enrich
   extract --> raw[(raw.*<br/>text, as exported)]
   enrich --> raw
@@ -27,12 +29,18 @@ flowchart LR
 
 | Step | Code | What it does |
 | --- | --- | --- |
-| Extract | `pipeline/extract.py` | Fetches both tabs as CSV. Stops the run if an expected column is missing or renamed. |
-| Load | `pipeline/load.py` | Replaces `raw.tracker_rows` and `raw.tbr_rows` with this run's snapshot. Every cell is stored as text, with its sheet row number. |
+| Extract | `pipeline/extract.py` | Fetches the Tracker, TBR and Goodreads tabs as CSV. Stops the run if an expected column is missing or renamed. |
+| Load | `pipeline/load.py` | Replaces `raw.tracker_rows`, `raw.tbr_rows` and `raw.goodreads_rows` with this run's snapshot. Every cell is stored as text, with its sheet row number. |
 | Enrich | `pipeline/enrich.py` | Looks up books it has not seen before on Open Library and stores the response in `raw.openlibrary_lookups`. Each book is fetched once. |
-| Transform | `sql/transform.sql` | Builds `clean.books`: tidies text, parses dates and ratings, splits genres, fills the Year label down, works out each book's status, and drops TBR titles already in the Tracker tab. |
+| Transform | `sql/transform.sql` | Builds `clean.books`: tidies text, parses dates and ratings, splits genres, fills the Year label down, works out each book's status, drops TBR titles already in the Tracker tab, and matches each book to its Goodreads row. |
 | Check | `sql/checks/*.sql` | Each file is a query that returns the rows that are wrong. |
 | Metrics | `sql/metrics.sql` | Views that define each metric once. |
+
+Goodreads has no public API or feed, so its data arrives as the library
+export, imported by hand into a tab of the same sheet. Books are matched
+between the two sources on a normalised title (case, punctuation, leading
+article, plural "s", spacing and the series suffix Goodreads adds are
+ignored); a match on only part of a title also needs the same author surname.
 
 Transform and checks run in one transaction. If an error-level check fails,
 the transaction is rolled back, `clean.books` stays at its last good version,
@@ -54,8 +62,12 @@ inspected.
 | `days_taken_mismatch` | warn | the sheet's Days Taken differs from end minus start |
 | `year_label_mismatch` | warn | a book's finish year is not in the sheet's Year label |
 | `tbr_read_not_in_tracker` | warn | a TBR book is ticked as read but has no Tracker row |
-| `page_count_out_of_range` | warn | Open Library's page count is under 20 or over 2000 |
-| `no_openlibrary_match` | warn | a finished book has no Open Library match |
+| `page_count_out_of_range` | warn | a page count is under 20 or over 2000 |
+| `finished_without_page_count` | warn | a finished book has no page count from either source |
+| `goodreads_rating_mismatch` | warn | the sheet and Goodreads ratings differ by a star or more |
+| `goodreads_read_not_in_sheet` | warn | a book on the Goodreads read shelf has no row in the sheet |
+| `author_spelling_mismatch` | warn | the author's surname differs between the sheet and Goodreads |
+| `goodreads_export_stale` | warn | nothing has been added to the Goodreads export for over 30 days |
 
 Warnings are logged and the run continues. To add a check, add a `.sql` file
 whose first line is `-- severity: error` or `-- severity: warn`.
@@ -67,11 +79,15 @@ whose first line is `-- severity: error` or `-- severity: warn`.
   (sheet rows 141-227). Anything grouped by that column would report 2025 as
   184 books instead of 98. The label has since been added to the sheet and the
   check passes; the metric views group by the finish date either way.
-- **Page count coverage.** 54 of 222 finished books have no page count from
-  Open Library, so "pages read" is an undercount by roughly a quarter. Some of
-  these are misspelled author names in the sheet; most are newer titles Open
-  Library has no page count for. `books_without_pages` in the monthly view
-  shows how many books each month's total is missing.
+- **Page count coverage.** With Open Library alone, 54 of 222 finished books
+  had no page count, so "pages read" was short by roughly a quarter. Adding
+  the Goodreads export as a second source brought that down to 7.
+- **Ratings that disagree.** 26 books are rated at least a full star apart in
+  the sheet and on Goodreads.
+- **Author spellings.** 15 books have the author's surname spelled differently
+  in the sheet than on Goodreads, nearly all the same author.
+- **Books in one place only.** 18 books on the Goodreads read shelf have no
+  row in the sheet, mostly ones read before the sheet existed.
 
 ## Metric definitions
 
@@ -82,8 +98,10 @@ Defined in `sql/metrics.sql`.
 - **`metrics.books_per_month`, `metrics.yearly_summary`**: finished books
   grouped by finish date. Finished books with no dates (most of 2021-2023) are
   left out of these two views.
-- **Pages read**: the sum of Open Library's median page count across editions.
-  Books with no match add 0 and are counted in `books_without_pages`.
+- **Pages read**: the sum of page counts, taken from the Goodreads edition
+  when the book is matched there and from Open Library's median across
+  editions otherwise (`page_count_source` records which). Books with neither
+  add 0 and are counted in `books_without_pages`.
 - **`metrics.genre_mix`**: finished books per genre tag. A book with two tags
   counts under both, so the percentages add up to more than 100.
 
@@ -104,7 +122,7 @@ where run_id = (select max(run_id) from ops.pipeline_runs) and failing_rows > 0;
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env    # then fill in DATABASE_URL, SHEET_ID, TBR_GID
+cp .env.example .env    # then fill in DATABASE_URL, SHEET_ID and the tab gids
 pytest -q
 python -m pipeline.run
 ```
@@ -115,10 +133,21 @@ only look up new books.
 
 The schedule is in `.github/workflows/pipeline.yml` (daily, and on demand from
 the Actions tab). It needs two repository secrets, `DATABASE_URL` and
-`SHEET_ID`, and two repository variables, `TRACKER_GID` and `TBR_GID`.
+`SHEET_ID`, and three repository variables, `TRACKER_GID`, `TBR_GID` and
+`GOODREADS_GID`. The Goodreads tab is optional; without it the pipeline runs
+on the sheet and Open Library alone.
+
+## Sheet script
+
+`sheet/add_want_to_read_to_tbr.gs` is a Google Apps Script that lives in the
+sheet, not in the pipeline. It adds a menu item that copies books from the
+Goodreads want-to-read shelf into the TBR tab when they are not already in
+the sheet, using the same title matching rule as the pipeline.
 
 ## Not done yet
 
+- Refreshing Goodreads is a manual export and import. The
+  `goodreads_export_stale` check is the reminder.
 - The raw tables hold only the latest snapshot, so there is no history of how
   a row changed between runs.
 - Orchestration is a single script on a cron schedule. The steps are separate

@@ -29,3 +29,13 @@ def test_tbr_header_is_found_below_the_title_lines():
 def test_renamed_column_is_reported():
     with pytest.raises(SchemaDrift, match="Rating"):
         parse_tracker(TRACKER.replace("Rating (1-5)", "Stars"))
+
+
+def test_goodreads_columns_are_picked_by_name():
+    from pipeline.extract import GOODREADS_COLUMNS, parse_goodreads
+    header = ["Extra"] + list(GOODREADS_COLUMNS)
+    row = ["x", "42", "Emma (Classics, #1)", "Jane Austen", "4", "474", "1815",
+           "2026/01/02", "2025/12/30", "read", "", "9780141439587"]
+    rows = parse_goodreads(",".join(header) + "\n" + ",".join(f'"{c}"' for c in row) + "\n")
+    assert rows[0]["title"] == "Emma (Classics, #1)" and rows[0]["number_of_pages"] == "474"
+    assert rows[0]["exclusive_shelf"] == "read" and rows[0]["sheet_row"] == 2

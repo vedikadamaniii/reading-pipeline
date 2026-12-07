@@ -46,6 +46,17 @@ create table if not exists raw.tbr_rows (
   loaded_at  timestamptz not null default now()
 );
 
+-- The Goodreads library export, imported by hand into its own sheet tab.
+create table if not exists raw.goodreads_rows (
+  sheet_row    int primary key,
+  book_id      text, title text, author text, my_rating text,
+  number_of_pages text, original_publication_year text,
+  date_read    text, date_added text, exclusive_shelf text,
+  my_review    text, isbn13 text,
+  run_id       bigint not null,
+  loaded_at    timestamptz not null default now()
+);
+
 -- Open Library responses, fetched once per book and kept.
 create table if not exists raw.openlibrary_lookups (
   book_key    text primary key,
@@ -61,6 +72,15 @@ language plpgsql immutable as $$
 begin
   if t is null or btrim(t) !~ '^\d{1,2}/\d{1,2}/\d{4}$' then return null; end if;
   return to_date(btrim(t), 'MM/DD/YYYY');
+exception when others then return null;
+end $$;
+
+-- Goodreads writes dates as YYYY/MM/DD.
+create or replace function clean.try_date_ymd(t text) returns date
+language plpgsql immutable as $$
+begin
+  if t is null or btrim(t) !~ '^\d{4}/\d{1,2}/\d{1,2}$' then return null; end if;
+  return to_date(btrim(t), 'YYYY/MM/DD');
 exception when others then return null;
 end $$;
 
@@ -91,6 +111,18 @@ language sql immutable as $$
            's\M', '', 'g')
 $$;
 
+-- Goodreads appends the series to the title: "Title (Series, #1)".
+create or replace function clean.goodreads_title(title text) returns text
+language sql immutable as $$
+  select clean.tidy(regexp_replace(title, '\s*\([^()]*\)\s*$', ''))
+$$;
+
+-- Author surname, for telling apart two books with the same title.
+create or replace function clean.author_key(author text) returns text
+language sql immutable as $$
+  select (regexp_match(lower(coalesce(author, '')), '([a-z]+)[^a-z]*$'))[1]
+$$;
+
 create or replace function clean.split_genres(t text) returns text[]
 language sql immutable as $$
   select coalesce(array_agg(g order by ord), '{}')
@@ -117,3 +149,6 @@ create table if not exists clean.books (
   page_count          int,
   first_publish_year  int
 );
+alter table clean.books add column if not exists page_count_source   text;  -- goodreads | openlibrary
+alter table clean.books add column if not exists goodreads_book_id   text;
+alter table clean.books add column if not exists goodreads_rating    numeric(3,2);

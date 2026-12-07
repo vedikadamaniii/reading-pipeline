@@ -56,18 +56,56 @@ combined as (
   select 'tbr', sheet_row, title, author, genres, 'tbr',
          null, null, null, null
   from tbr_books
+),
+-- Each Goodreads book can be matched on its full title, or on the part
+-- before or after a colon ("Magnolia Parks: The Long Way Home"). Spaces are
+-- dropped so "La Rue" matches "LaRue".
+goodreads_keys as (
+  select g.*, replace(k.key, ' ', '') as match_key, k.form
+  from raw.goodreads_rows g
+  cross join lateral (values
+    (clean.title_key(clean.goodreads_title(g.title)), 1),
+    (clean.title_key(split_part(clean.goodreads_title(g.title), ':', 1)), 2),
+    (clean.title_key(regexp_replace(clean.goodreads_title(g.title), '^[^:]*:', '')), 3)
+  ) as k(key, form)
+  where k.key <> ''
+),
+matched as (
+  -- A partial-title match also needs the same author surname. When several
+  -- Goodreads books fit, prefer the same author, then the fullest title.
+  select distinct on (c.source, c.sheet_row)
+    c.*,
+    g.book_id                                      as goodreads_book_id,
+    nullif(clean.try_numeric(g.my_rating), 0)      as goodreads_rating,
+    nullif(clean.try_numeric(g.number_of_pages), 0)::int        as goodreads_pages,
+    clean.try_numeric(g.original_publication_year)::int         as goodreads_year
+  from combined c
+  left join goodreads_keys g
+    on g.match_key = replace(clean.title_key(c.title), ' ', '')
+   and (g.form = 1 or clean.author_key(g.author) = clean.author_key(c.author))
+  order by c.source, c.sheet_row,
+           (clean.author_key(g.author) = clean.author_key(c.author)) desc nulls last,
+           g.form, g.sheet_row
 )
-insert into clean.books
+insert into clean.books (
+  book_id, source, sheet_row, book_key, title, author, genres, status, rating,
+  date_started, date_finished, days_taken, reading_period,
+  page_count, page_count_source, first_publish_year,
+  goodreads_book_id, goodreads_rating)
 select
-  c.source || ':' || c.sheet_row,
-  c.source, c.sheet_row,
-  clean.book_key(c.title, c.author),
-  c.title, c.author, c.genres, c.status, c.rating,
-  c.date_started, c.date_finished,
-  c.date_finished - c.date_started,
-  c.reading_period,
-  (ol.payload ->> 'number_of_pages_median')::int,
-  (ol.payload ->> 'first_publish_year')::int
-from combined c
+  m.source || ':' || m.sheet_row,
+  m.source, m.sheet_row,
+  clean.book_key(m.title, m.author),
+  m.title, m.author, m.genres, m.status, m.rating,
+  m.date_started, m.date_finished,
+  m.date_finished - m.date_started,
+  m.reading_period,
+  -- Page count: the Goodreads edition first, Open Library's median otherwise.
+  coalesce(m.goodreads_pages, (ol.payload ->> 'number_of_pages_median')::int),
+  case when m.goodreads_pages is not null then 'goodreads'
+       when ol.payload ->> 'number_of_pages_median' is not null then 'openlibrary' end,
+  coalesce((ol.payload ->> 'first_publish_year')::int, m.goodreads_year),
+  m.goodreads_book_id, m.goodreads_rating
+from matched m
 left join raw.openlibrary_lookups ol
-  on ol.book_key = clean.book_key(c.title, c.author) and ol.found;
+  on ol.book_key = clean.book_key(m.title, m.author) and ol.found;
