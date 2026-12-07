@@ -83,7 +83,11 @@ whose first line is `-- severity: error` or `-- severity: warn`.
   had no page count, so "pages read" was short by roughly a quarter. Adding
   the Goodreads export as a second source brought that down to 7.
 - **Ratings that disagree.** 26 books are rated at least a full star apart in
-  the sheet and on Goodreads.
+  the sheet and on Goodreads. The two are not the same scale: the sheet has
+  always taken decimals, while Goodreads only allowed whole stars until it
+  recently added quarter and half stars, so older Goodreads ratings are
+  coarser. The sheet is treated as the source of truth, and every metric
+  uses the sheet rating; the Goodreads rating is kept only for this check.
 - **Author spellings.** 15 books have the author's surname spelled differently
   in the sheet than on Goodreads, nearly all the same author.
 - **Books in one place only.** 18 books on the Goodreads read shelf have no
